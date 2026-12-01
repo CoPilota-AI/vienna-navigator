@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vienna Live Navigator</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <script>
+    if (window.tailwind) tailwind.config = {
+      theme: { extend: {
+        fontFamily: { sans: ['Inter', 'sans-serif'] },
+        colors: { catBase: '#2563eb', catMarket: '#dc2626', catMonument: '#7c3aed', catFood: '#ea580c' }
+      } }
+    };
+  </script>
+
+  <style>
+    html, body { height: 100dvh; overflow: hidden; font-family: 'Inter', sans-serif; -webkit-tap-highlight-color: transparent; background-color: #020617; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes pulse-ring { 0% { transform: scale(0.85); opacity: 0.85; } 75%,100% { transform: scale(2.2); opacity: 0; } }
+    .user-pulse-ring { animation: pulse-ring 2.2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite; }
+    @keyframes live-blink { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .live-blink { animation: live-blink 1.4s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) { .user-pulse-ring, .live-blink { animation: none; } }
+    /* 16px negli input: evita lo zoom automatico del telefono quando si scrive */
+    input, select { font-size: 16px !important; }
+    .leaflet-popup-content-wrapper { border-radius: 16px !important; padding: 2px !important; background: #0f172a !important; color: #f8fafc !important; border: 1px solid rgba(251,191,36,0.35) !important; box-shadow: 0 12px 28px rgba(0,0,0,0.45) !important; }
+    .leaflet-popup-tip { background: #0f172a !important; }
+    .leaflet-popup-content { margin: 12px 14px !important; font-family: 'Inter', sans-serif !important; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 flex flex-col select-none">
+
+  <!-- HEADER -->
+  <header class="bg-slate-900 border-b border-slate-800 px-3 py-2 flex items-center justify-between gap-2 shrink-0 z-30 shadow-md">
+    <div class="flex items-center gap-2 min-w-0">
+      <div class="w-8 h-8 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center font-extrabold text-sm shrink-0 shadow">🇦🇹</div>
+      <div class="min-w-0">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <h1 class="font-extrabold text-xs sm:text-sm text-white truncate">Vienna Live Navigator</h1>
+          <span id="gps-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30 shrink-0">
+            <span id="gps-dot" class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+            <span id="gps-status-text">Avvio…</span>
+          </span>
+        </div>
+        <p id="current-area-label" class="text-[11px] text-slate-400 font-medium truncate">—</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5 shrink-0">
+      <select id="preset-select" aria-label="Vai a una tappa" class="bg-slate-800 text-slate-100 border border-slate-700 rounded-xl px-2 py-1.5 font-semibold max-w-[110px] sm:max-w-[175px] focus:outline-none focus:ring-2 focus:ring-amber-400">
+        <option value="" selected>📍 Tappa…</option>
+        <option value="belvedere">🏛️ Belvedere</option>
+        <option value="resselpark">🌳 Resselpark / Karlsplatz</option>
+        <option value="hotel">🏨 Radisson Red (Hotel)</option>
+        <option value="rathaus">🎄 Rathausplatz Mercatino</option>
+        <option value="stephansdom">⛪ Stephansdom / Centro</option>
+        <option value="donauturm">🥂 Donauturm</option>
+      </select>
+      <button id="btn-gps" class="px-2.5 py-2 rounded-xl bg-slate-700 active:scale-95 text-white text-[11px] font-extrabold transition shadow shrink-0">
+        📡 Attiva GPS
+      </button>
+    </div>
+  </header>
+
+  <!-- FILTRI -->
+  <div class="bg-slate-950 border-b border-slate-800 px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 z-20">
+    <span id="badge-count" class="px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-amber-400 text-slate-950 shrink-0">⭐ 0 luoghi</span>
+    <div class="h-4 w-px bg-slate-800 mx-0.5 shrink-0"></div>
+    <button data-cat="all" class="cat-chip px-3 py-1.5 rounded-full text-xs font-bold bg-slate-800 text-amber-300 border border-amber-400/50 shrink-0 transition">Tutti</button>
+    <button data-cat="food" class="cat-chip px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-900 text-orange-300 border border-orange-500/30 shrink-0 flex items-center gap-1.5 transition"><span class="w-2 h-2 rounded-full bg-catFood"></span><span>Ristoranti & Caffè</span></button>
+    <button data-cat="market" class="cat-chip px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-900 text-red-300 border border-red-500/30 shrink-0 flex items-center gap-1.5 transition"><span class="w-2 h-2 rounded-full bg-catMarket"></span><span>Mercatini</span></button>
+    <button data-cat="monument" class="cat-chip px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-900 text-purple-300 border border-purple-500/30 shrink-0 flex items-center gap-1.5 transition"><span class="w-2 h-2 rounded-full bg-catMonument"></span><span>Monumenti</span></button>
+    <button data-cat="base" class="cat-chip px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-900 text-blue-300 border border-blue-500/30 shrink-0 flex items-center gap-1.5 transition"><span class="w-2 h-2 rounded-full bg-catBase"></span><span>Hotel & Metro</span></button>
+  </div>
+
+  <main class="flex-1 flex flex-col lg:flex-row overflow-hidden relative">
+    <div id="left-pane" class="flex-1 flex flex-col h-full overflow-hidden relative">
+
+      <!-- TAB MAPPA -->
+      <section id="tab-map" class="flex-1 relative w-full h-full bg-slate-900">
+        <div class="absolute top-3 left-3 right-14 z-20 flex items-center gap-1.5 flex-wrap">
+          <button id="btn-recenter" class="bg-slate-900/95 text-amber-300 border border-amber-400/40 px-3 py-2 rounded-full text-[11px] font-bold shadow-lg active:scale-95 transition">🎯 Centra su di Noi</button>
+          <span class="bg-slate-900/90 text-slate-300 border border-slate-700 px-2.5 py-1.5 rounded-full text-[10px] font-medium">Tieni premuto sulla mappa per spostare il pin</span>
+        </div>
+
+        <div id="map" class="w-full h-full z-10"></div>
+
+        <div id="map-offline-fallback" class="hidden absolute inset-0 z-10 bg-slate-900 flex flex-col items-center justify-center p-6 text-center">
+          <div class="text-3xl mb-2">🗺️</div>
+          <p class="font-bold text-sm text-white">La mappa non si è caricata</p>
+          <p class="text-xs text-slate-400 mt-1 max-w-xs">Serve internet. Le distanze funzionano comunque nella scheda "Vicino a Me".</p>
+          <button onclick="switchTab('list')" class="mt-3 px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-extrabold text-xs">Apri Vicino a Me</button>
+        </div>
+
+        <div class="absolute bottom-3 left-3 right-3 z-20 bg-slate-900/95 backdrop-blur-md border border-amber-400/40 rounded-2xl p-3 shadow-2xl flex items-center justify-between gap-2.5">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div id="nearest-icon" class="w-10 h-10 rounded-xl bg-catMonument text-white flex items-center justify-center text-lg shrink-0 shadow">⭐</div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-[10px] font-extrabold uppercase tracking-wider text-amber-400">⭐ Il più vicino</span>
+                <span id="nearest-dist" class="text-[11px] font-bold text-emerald-300 bg-emerald-950 border border-emerald-500/40 px-2 py-0.5 rounded-full">—</span>
+              </div>
+              <p id="nearest-title" class="font-bold text-sm text-white truncate">—</p>
+              <p id="nearest-sub" class="text-[11px] text-slate-300 truncate"></p>
+            </div>
+          </div>
+          <a id="nearest-gmaps" href="#" target="_blank" rel="noopener noreferrer" class="px-3 py-3 rounded-xl bg-blue-600 active:scale-95 text-white text-xs font-extrabold shadow shrink-0">🧭 Maps</a>
+        </div>
+      </section>
+
+      <!-- TAB LISTA -->
+      <section id="tab-list" class="hidden flex-1 flex-col h-full bg-slate-950 overflow-hidden">
+        <div class="px-4 py-3 bg-slate-900 border-b border-slate-800 space-y-2.5 shrink-0">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <h2 class="text-sm sm:text-base font-extrabold text-white">📍 Vicino a Me</h2>
+                <span id="list-count-pill" class="text-[10px] font-extrabold bg-amber-400 text-slate-950 px-2 py-0.5 rounded-full">—</span>
+              </div>
+              <p id="list-origin-caption" class="text-[11px] text-slate-400 mt-0.5 truncate"></p>
+            </div>
+            <button onclick="switchTab('map')" class="px-2.5 py-2 rounded-xl bg-slate-800 text-amber-300 border border-slate-700 text-xs font-bold shrink-0">🗺️ Mappa</button>
+          </div>
+          <div class="relative">
+            <input id="list-search" type="search" placeholder="Cerca (es. Schnitzel, Klimt, Schottenring)…" class="w-full bg-slate-800 rounded-xl pl-9 pr-3 py-2 text-white placeholder-slate-400 border border-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-400">
+            <svg class="w-4 h-4 text-slate-400 absolute left-3 top-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 1010.5 18a7.5 7.5 0 006.15-3.35z"/></svg>
+          </div>
+        </div>
+        <div id="places-cards-container" class="flex-1 overflow-y-auto p-3 space-y-2.5 pb-20"></div>
+      </section>
+    </div>
+
+    <!-- TAB CHAT -->
+    <section id="tab-chat" class="hidden lg:flex flex-col w-full lg:w-[420px] xl:w-[450px] h-full bg-slate-900 border-l border-slate-800 shrink-0 z-20">
+      <div class="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center text-sm font-extrabold shadow shrink-0">✨</div>
+          <div class="min-w-0">
+            <h2 class="text-sm font-extrabold text-white leading-tight">Chat Guida</h2>
+            <p id="chat-live-pos-label" class="text-[11px] text-amber-300 truncate max-w-[230px]"></p>
+          </div>
+        </div>
+        <button id="btn-reset-chat" class="text-[11px] text-slate-300 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700">Azzera</button>
+      </div>
+
+      <div id="chat-feed" class="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-950 select-text"></div>
+
+      <div class="px-3 py-2 bg-slate-900 border-t border-slate-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+        <button data-q="around" class="chat-chip px-3 py-2 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/40 text-xs font-bold shrink-0">📍 Cosa ho intorno?</button>
+        <button data-q="hotel" class="chat-chip px-3 py-2 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/40 text-xs font-bold shrink-0">🏨 Come torno in hotel?</button>
+        <button data-q="food" class="chat-chip px-3 py-2 rounded-full bg-orange-500/15 text-orange-300 border border-orange-500/40 text-xs font-bold shrink-0">🍽️ Dove mangiamo?</button>
+        <button data-q="metro" class="chat-chip px-3 py-2 rounded-full bg-slate-800 text-slate-200 border border-slate-700 text-xs font-bold shrink-0">🚇 Biglietti & Metro</button>
+      </div>
+
+      <form id="chat-form" class="p-2.5 bg-slate-900 border-t border-slate-800 flex items-center gap-2 shrink-0">
+        <input id="chat-input" type="text" autocomplete="off" placeholder="Scrivi (es. ristorante, hotel, Belvedere)…" class="flex-1 min-w-0 bg-slate-800 rounded-xl px-3.5 py-2.5 text-white placeholder-slate-400 border border-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-400">
+        <button type="submit" class="bg-amber-400 active:scale-95 text-slate-950 rounded-xl px-3.5 py-3 font-extrabold text-xs shadow shrink-0">Invia</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- NAVIGAZIONE IN BASSO (TELEFONO) -->
+  <nav class="lg:hidden bg-slate-900 border-t border-slate-800 px-2 py-1.5 grid grid-cols-3 gap-1 shrink-0 z-30 shadow-[0_-4px_16px_rgba(0,0,0,0.45)]">
+    <button data-tab="map" class="bottom-tab flex flex-col items-center justify-center py-1.5 rounded-xl text-amber-400 bg-slate-800 font-extrabold text-[11px]"><span class="text-base leading-none mb-1">🗺️</span><span>Mappa</span></button>
+    <button data-tab="list" class="bottom-tab flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 font-semibold text-[11px]"><span class="text-base leading-none mb-1">📍</span><span>Vicino a Me</span></button>
+    <button data-tab="chat" class="bottom-tab flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 font-semibold text-[11px]"><span class="text-base leading-none mb-1">💬</span><span>Chat Guida</span></button>
+  </nav>
+
+  <div id="toast" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] text-center bg-slate-900 text-amber-300 border border-amber-400/50 text-xs font-bold px-4 py-2 rounded-2xl shadow-xl opacity-0 pointer-events-none transition-opacity duration-200"></div>
+
+  <script>
+  {
+    // =========================================================================
+    // 1. DATI: 38 LUOGHI DELLA LISTA
+    // =========================================================================
+    const CAT_INFO = {
+      base: { label: 'Hotel & Metro', color: '#2563eb' },
+      market: { label: 'Mercatino di Natale', color: '#dc2626' },
+      monument: { label: 'Monumenti & Musei', color: '#7c3aed' },
+      food: { label: 'Ristoranti & Caffè', color: '#ea580c' }
+    };
+
+
+    const MASTER_LIST = [
+      // --- HOTEL & METRO ---
+      { id: 'radisson-red', name: 'Radisson Red Vienna (Hotel)', category: 'base', icon: '🏨', lat: 48.21758, lng: 16.37351, address: 'Obere Donaustraße 61, 1020 Wien', note: 'Hotel base a Leopoldstadt. Al rientro a Schottenring seguire uscita Obere Donaustraße / Leopoldstadt.' },
+      { id: 'metro-schottenring', name: 'Metro Schottenring (U2 / U4)', category: 'base', icon: '🚇', lat: 48.21711, lng: 16.37128, address: 'Schottenring / Obere Donaustraße', note: 'Uscita lato Obere Donaustraße davanti all’hotel. 2 fermate U2 da Rathaus.' },
+      { id: 'metro-rathaus', name: 'Metro Rathaus (U2)', category: 'base', icon: '🚇', lat: 48.21020, lng: 16.35540, address: 'Landesgerichtsstraße, 1010 Wien', note: 'Fermata per Rathausplatz. Per l’hotel: U2 direzione Seestadt, 2 fermate.' },
+      { id: 'metro-karlsplatz', name: 'Karlsplatz / Resselpark (U1/U2/U4 + Tram D)', category: 'base', icon: '🚋', lat: 48.19948, lng: 16.36977, address: 'Karlsplatz / Resselpark, 1040 Wien', note: 'Biglietti giornalieri app validi su metro e tram. Tram D per il Belvedere.' },
+      { id: 'metro-stephansplatz', name: 'Metro Stephansplatz (U1 / U3)', category: 'base', icon: '🚇', lat: 48.20820, lng: 16.37190, address: 'Stephansplatz, 1010 Wien', note: 'Snodo metro centrale nel cuore dell’Innere Stadt.' },
+      { id: 'metro-schwedenplatz', name: 'Metro Schwedenplatz (U1 / U4)', category: 'base', icon: '🚇', lat: 48.21180, lng: 16.37780, address: 'Schwedenplatz, 1010 Wien', note: 'Lungo il Donaukanal, 1 fermata U4 da Schottenring.' },
+
+      // --- MERCATINI ---
+      { id: 'mkt-rathausplatz', name: 'Vienna Christmas Market (Rathausplatz)', category: 'market', icon: '🎄', lat: 48.21057, lng: 16.35993, address: 'Rathausplatz, 1010 Wien', note: 'Mercatino principale davanti al Municipio.' },
+      { id: 'mkt-stephansplatz', name: 'Mercatino Stephansplatz', category: 'market', icon: '🎄', lat: 48.20850, lng: 16.37260, address: 'Stephansplatz, 1010 Wien', note: 'Stand artigianali attorno al Duomo di Santo Stefano.' },
+      { id: 'mkt-maria-theresien', name: 'Mercatino Maria-Theresien-Platz', category: 'market', icon: '🎄', lat: 48.20520, lng: 16.36070, address: 'Maria-Theresien-Platz, 1010 Wien', note: 'Villaggio natalizio tra i due grandi musei.' },
+      { id: 'mkt-karlsplatz', name: 'Mercatino Karlsplatz (Art Advent)', category: 'market', icon: '🎄', lat: 48.19860, lng: 16.37120, address: 'Karlsplatz / Resselpark, 1040 Wien', note: 'Artigianato artistico e gastronomia biologica davanti alla Karlskirche.' },
+      { id: 'mkt-belvedere', name: 'Mercatino Belvedere', category: 'market', icon: '🎄', lat: 48.19165, lng: 16.38095, address: 'Prinz Eugen-Straße 27, 1030 Wien', note: 'Villaggio natalizio davanti al Belvedere Superiore.' },
+      { id: 'mkt-spittelberg', name: 'Mercatino Spittelberg', category: 'market', icon: '🎄', lat: 48.20230, lng: 16.35470, address: 'Spittelberggasse, 1070 Wien', note: 'Atmosfera intima tra i vicoli Biedermeier del 7° distretto.' },
+      { id: 'mkt-freyung', name: 'Mercatino Freyung (Altwiener Christkindlmarkt)', category: 'market', icon: '🎄', lat: 48.21230, lng: 16.36570, address: 'Freyung, 1010 Wien', note: 'Mercatino tradizionale viennese.' },
+      { id: 'mkt-am-hof', name: 'Mercatino Am Hof', category: 'market', icon: '🎄', lat: 48.21110, lng: 16.36790, address: 'Am Hof, 1010 Wien', note: 'Artigianato selezionato e vin brulé nel centro storico.' },
+
+      // --- MONUMENTI ---
+      { id: 'mon-belvedere', name: 'Castello del Belvedere', category: 'monument', icon: '🏛️', lat: 48.19148, lng: 16.38093, address: 'Prinz Eugen-Straße 27, 1030 Wien', note: 'Capolavori di Klimt ("Il Bacio"). Da Karlsplatz: Tram D oppure ~20 min a piedi.' },
+      { id: 'mon-stephansdom', name: 'Stephansdom (Duomo di Santo Stefano)', category: 'monument', icon: '⛪', lat: 48.20849, lng: 16.37312, address: 'Stephansplatz 3, 1010 Wien', note: 'Cattedrale gotica simbolo del centro storico.' },
+      { id: 'mon-schonbrunn', name: 'Reggia di Schönbrunn', category: 'monument', icon: '👑', lat: 48.18580, lng: 16.31280, address: 'Schönbrunner Schloßstraße 47, 1130 Wien', note: 'Residenza estiva degli Asburgo. U4 diretta da Schottenring o Karlsplatz (fermata Schönbrunn).' },
+      { id: 'mon-hofburg', name: 'Hofburg (Palazzo Imperiale)', category: 'monument', icon: '🏛️', lat: 48.20650, lng: 16.36520, address: 'Michaelerkuppel, 1010 Wien', note: 'Residenza invernale degli Asburgo e Biblioteca Nazionale.' },
+      { id: 'mon-khm', name: 'Kunsthistorisches Museum', category: 'monument', icon: '🖼️', lat: 48.20380, lng: 16.36180, address: 'Maria-Theresien-Platz, 1010 Wien', note: 'Museo di Storia dell’Arte con le collezioni degli Asburgo.' },
+      { id: 'mon-albertina', name: 'Albertina', category: 'monument', icon: '🎨', lat: 48.20470, lng: 16.36820, address: 'Albertinaplatz 1, 1010 Wien', note: 'Collezione grafica e capolavori da Monet a Picasso.' },
+      { id: 'mon-karlskirche', name: 'Karlskirche (Chiesa di San Carlo)', category: 'monument', icon: '⛪', lat: 48.19830, lng: 16.37180, address: 'Karlsplatz 10, 1040 Wien', note: 'Capolavoro barocco su Resselpark / Karlsplatz.' },
+      { id: 'mon-staatsoper', name: 'Opera di Stato (Wiener Staatsoper)', category: 'monument', icon: '🎭', lat: 48.20320, lng: 16.36910, address: 'Opernring 2, 1010 Wien', note: 'Celebre teatro dell’opera sul Ring.' },
+      { id: 'mon-prater', name: 'Prater & Ruota Panoramica (Riesenrad)', category: 'monument', icon: '🎡', lat: 48.21660, lng: 16.39590, address: 'Riesenradplatz 1, 1020 Wien', note: 'Storica ruota panoramica. U2 da Schottenring a Praterstern (2 fermate).' },
+      { id: 'mon-hundertwasser', name: 'Hundertwasserhaus', category: 'monument', icon: '🏘️', lat: 48.20730, lng: 16.39410, address: 'Kegelgasse 36-38, 1030 Wien', note: 'Il colorato complesso di Friedensreich Hundertwasser.' },
+      { id: 'mon-naschmarkt', name: 'Naschmarkt', category: 'monument', icon: '🧺', lat: 48.19870, lng: 16.36350, address: 'Wienzeile, 1060 Wien', note: 'Storico mercato gastronomico subito a ovest di Karlsplatz.' },
+
+      // --- RISTORANTI & CAFFÈ ---
+      { id: 'food-donauturm', name: 'Turm Restaurant — Donauturm', category: 'food', icon: '🥂', lat: 48.24020, lng: 16.41010, address: 'Donauturmplatz 1, 1220 Wien', note: 'Ristorante panoramico girevole in cima alla Donauturm.' },
+      { id: 'food-figlmueller', name: 'Figlmüller (Bäckerstraße)', category: 'food', icon: '🍽️', lat: 48.20931, lng: 16.37558, address: 'Bäckerstraße 6, 1010 Wien', note: 'Storica Wiener Schnitzel viennese.' },
+      { id: 'food-plachutta', name: 'Plachutta Wollzeile', category: 'food', icon: '🍲', lat: 48.20752, lng: 16.37867, address: 'Wollzeile 38, 1010 Wien', note: 'Celebre Tafelspitz della tradizione viennese.' },
+      { id: 'food-bastei', name: 'Bastei Beisl', category: 'food', icon: '🍽️', lat: 48.20648, lng: 16.37771, address: 'Stubenbastei 10, 1010 Wien', note: 'Taverna raccolta con cucina austro-boema.' },
+      { id: 'food-reinthaler', name: 'Gasthaus Reinthaler', category: 'food', icon: '🍽️', lat: 48.20557, lng: 16.36906, address: 'Gluckgasse 5, 1010 Wien', note: 'Trattoria verace viennese dietro l’Albertina / Opera.' },
+      { id: 'food-kitcha', name: 'KitchA - Sticks & Rolls', category: 'food', icon: '🥢', lat: 48.21244, lng: 16.37294, address: 'Vorlaufstraße 2, 1010 Wien', note: 'Cucina asiatica contemporanea, sushi e ramen.' },
+      { id: 'food-centimeter', name: 'Centimeter beim Rathaus', category: 'food', icon: '🍺', lat: 48.21048, lng: 16.35400, address: 'Lenaugasse 11, 1080 Wien', note: 'Cucina austriaca informale e pane fatto in casa, vicino a Rathausplatz.' },
+      { id: 'food-rathauskeller', name: 'Wiener Rathauskeller', category: 'food', icon: '🍷', lat: 48.21080, lng: 16.35780, address: 'Rathausplatz 1, 1010 Wien', note: 'Cucina austriaca classica nelle sale storiche del Municipio.' },
+      { id: 'food-einstein', name: 'Café Bierbeisl Einstein', category: 'food', icon: '🍺', lat: 48.21160, lng: 16.35860, address: 'Rathausplatz 4, 1010 Wien', note: 'Caffè/birreria affacciato su Rathausplatz.' },
+      { id: 'food-landtmann', name: 'Café Landtmann', category: 'food', icon: '☕', lat: 48.21220, lng: 16.36120, address: 'Universitätsring 4, 1010 Wien', note: 'Storico caffè viennese sul Ring accanto al Burgtheater.' },
+      { id: 'food-demel', name: 'Café Demel', category: 'food', icon: '🍰', lat: 48.20870, lng: 16.36720, address: 'Kohlmarkt 14, 1010 Wien', note: 'Storica pasticceria imperiale famosa per il Kaiserschmarrn.' },
+      { id: 'food-sacher', name: 'Café Sacher', category: 'food', icon: '🍫', lat: 48.20380, lng: 16.36950, address: 'Philharmonikerstraße 4, 1010 Wien', note: 'La Original Sacher-Torte accanto all’Opera.' },
+      { id: 'food-mariatrink', name: 'Mariatrink', category: 'food', icon: '🍸', lat: 48.19839, lng: 16.35527, address: 'Windmühlgasse 28, 1060 Wien', note: 'Locale curato nel 6° distretto, vicino a Naschmarkt / Mariahilfer Straße.' }
+    ];
+
+    const PRESETS = {
+      belvedere: { lat: 48.1915, lng: 16.3809, label: 'Castello del Belvedere' },
+      resselpark: { lat: 48.1995, lng: 16.3698, label: 'Resselpark / Karlsplatz' },
+      hotel: { lat: 48.21758, lng: 16.37351, label: 'Radisson Red (Hotel)' },
+      rathaus: { lat: 48.21057, lng: 16.35993, label: 'Rathausplatz' },
+      stephansdom: { lat: 48.20849, lng: 16.37312, label: 'Stephansdom / Centro' },
+      donauturm: { lat: 48.24020, lng: 16.41010, label: 'Donauturm' }
+    };
+
+    // Come arrivare a Schottenring (fermata dell'hotel) da ogni stazione della lista
+    const ROUTE_TO_HOTEL = {
+      'metro-schottenring': 'Siete già alla fermata dell’hotel: non serve la metro.',
+      'metro-rathaus': 'Prendete la <strong>U2 (viola) direzione Seestadt</strong>: 2 fermate fino a <strong>Schottenring</strong>.',
+      'metro-karlsplatz': 'Prendete la <strong>U4 (verde) direzione Heiligenstadt</strong>: 4 fermate fino a <strong>Schottenring</strong>.',
+      'metro-stephansplatz': 'Prendete la <strong>U1 (rossa) direzione Leopoldau</strong> per 1 fermata fino a <strong>Schwedenplatz</strong>, poi la <strong>U4 (verde) direzione Heiligenstadt</strong> per 1 fermata fino a <strong>Schottenring</strong>.',
+      'metro-schwedenplatz': 'Prendete la <strong>U4 (verde) direzione Heiligenstadt</strong>: 1 fermata fino a <strong>Schottenring</strong>.'
+    };
+
+    // =========================================================================
+    // 2. STATO
+    // =========================================================================
+    const appState = {
+      lat: PRESETS.belvedere.lat, lng: PRESETS.belvedere.lng, posLabel: PRESETS.belvedere.label,
+      source: 'manual', accuracy: null,
+      activeCat: 'all', searchQuery: '', activeTab: 'map', computedPlaces: []
+    };
+
+    let mapInstance = null, userPinMarker = null, placeMarkersLayer = null, accuracyCircle = null;
+    let watchId = null, liveMode = false, gotFirstFix = false, lastFix = null, retryTimer = null;
+    let tileErrors = 0, tileWarned = false, lastIsDesktop = window.innerWidth >= 1024;
+
+    // =========================================================================
+    // 3. UTILITÀ
+    // =========================================================================
+    function getDistanceMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371e3, p1 = lat1 * Math.PI / 180, p2 = lat2 * Math.PI / 180;
+      const dp = (lat2 - lat1) * Math.PI / 180, dl = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+      return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+    }
+
+    // Distanza in linea d'aria; minuti a piedi stimati: +20% per le curve delle strade, 80 m/min
+    function formatDistAndWalk(meters) {
+      const distText = meters < 1000 ? `${meters} m` : `${(meters / 1000).toFixed(1)} km`;
+      const walkMin = Math.max(1, Math.round((meters * 1.2) / 80));
+      return { distText, walkMin };
+    }
+
+    function walkText(p) {
+      return p.walkMin > 60 ? 'meglio coi mezzi' : `~${p.walkMin} min a piedi`;
+    }
+
+    function gmapsUrl(place, mode = 'walking') {
+      let url = `https://www.google.com/maps/dir/?api=1&destination=${place.lat},${place.lng}&travelmode=${mode}`;
+      // Con GPS attivo Google Maps usa già la posizione del telefono; con pin manuale passo il punto di partenza
+      if (appState.source !== 'gps') url += `&origin=${appState.lat},${appState.lng}`;
+      return url;
+    }
+
+    function showToast(message) {
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = message;
+      el.classList.remove('opacity-0');
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.add('opacity-0'), 3200);
+    }
+
+    function setBadgeStatus(text, tone = 'amber') {
+      const badge = document.getElementById('gps-badge');
+      const dot = document.getElementById('gps-dot');
+      document.getElementById('gps-status-text').textContent = text;
+      const tones = {
+        green: ['bg-emerald-500/20 text-emerald-300 border-emerald-500/40', 'bg-emerald-400 live-blink'],
+        blue: ['bg-blue-500/20 text-blue-300 border-blue-500/40', 'bg-blue-400'],
+        red: ['bg-red-500/20 text-red-300 border-red-500/40', 'bg-red-400'],
+        amber: ['bg-amber-400/20 text-amber-300 border-amber-400/30', 'bg-amber-400']
+      };
+      const t = tones[tone] || tones.amber;
+      badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border ' + t[0];
+      dot.className = 'w-1.5 h-1.5 rounded-full ' + t[1];
+    }
+
+    function updateGpsButton() {
+      const btn = document.getElementById('btn-gps');
+      if (liveMode) {
+        btn.textContent = '📡 GPS attivo';
+        btn.className = 'px-2.5 py-2 rounded-xl bg-emerald-600 active:scale-95 text-white text-[11px] font-extrabold transition shadow shrink-0';
+      } else {
+        btn.textContent = '📡 Attiva GPS';
+        btn.className = 'px-2.5 py-2 rounded-xl bg-slate-700 active:scale-95 text-white text-[11px] font-extrabold transition shadow shrink-0';
+      }
+    }
+
+    function savePosition() {
+      try { localStorage.setItem('vln-lastpos', JSON.stringify({ lat: appState.lat, lng: appState.lng, label: appState.posLabel })); } catch (e) {}
+    }
+    function loadPosition() {
+      try {
+        const s = JSON.parse(localStorage.getItem('vln-lastpos') || 'null');
+        if (s && typeof s.lat === 'number' && typeof s.lng === 'number') return s;
+      } catch (e) {}
+      return null;
+    }
+
+    // =========================================================================
+    // 4. POSIZIONE E RICALCOLO
+    // =========================================================================
+    function updatePosition(lat, lng, label, badgeText, badgeTone, flyTo) {
+      appState.lat = Number(lat);
+      appState.lng = Number(lng);
+      appState.posLabel = label;
+
+      document.getElementById('current-area-label').textContent = `${label} (${appState.lat.toFixed(4)}, ${appState.lng.toFixed(4)})`;
+      document.getElementById('chat-live-pos-label').textContent = `Da: ${label}`;
+      if (badgeText) setBadgeStatus(badgeText, badgeTone);
+
+      try {
+        if (userPinMarker) userPinMarker.setLatLng([appState.lat, appState.lng]);
+        if (flyTo && mapInstance) mapInstance.setView([appState.lat, appState.lng], Math.max(mapInstance.getZoom(), 16), { animate: true });
+      } catch (err) { console.warn('Marker:', err); }
+
+      appState.computedPlaces = MASTER_LIST.map(place => {
+        const meters = getDistanceMeters(appState.lat, appState.lng, place.lat, place.lng);
+        return { ...place, meters, ...formatDistAndWalk(meters) };
+      }).sort((a, b) => a.meters - b.meters);
+
+      savePosition();
+      renderAll();
+    }
+
+    function renderAll() {
+      updateNearestBanner();
+      renderList();
+      renderMapMarkers();
+    }
+
+    function getFilteredPlaces() {
+      const q = appState.searchQuery.toLowerCase().trim();
+      return appState.computedPlaces.filter(p => {
+        const okCat = appState.activeCat === 'all' || p.category === appState.activeCat;
+        const okSearch = !q || p.name.toLowerCase().includes(q) || p.address.toLowerCase().includes(q) || p.note.toLowerCase().includes(q);
+        return okCat && okSearch;
+      });
+    }
+
+    // Spostamento manuale (tappa, pin trascinato, pressione lunga): mette in pausa il GPS
+    function setManualPosition(lat, lng, label, flyTo) {
+      const wasLive = liveMode;
+      if (liveMode) stopLiveGPS();
+      appState.source = 'manual';
+      appState.accuracy = null;
+      if (accuracyCircle && mapInstance) { mapInstance.removeLayer(accuracyCircle); accuracyCircle = null; }
+      updatePosition(lat, lng, label, 'Posizione manuale', 'blue', flyTo);
+      showToast(wasLive ? `📍 ${label} — GPS in pausa, premi 📡 per riattivarlo` : `📍 ${label}`);
+    }
+
+    // =========================================================================
+    // 5. MAPPA
+    // =========================================================================
+    function initMap() {
+      try {
+        if (typeof L === 'undefined') throw new Error('Leaflet non caricato');
+        mapInstance = L.map('map', { zoomControl: false }).setView([appState.lat, appState.lng], 15);
+        L.control.zoom({ position: 'topright' }).addTo(mapInstance);
+
+        const tiles = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+          attribution: '&copy; OpenStreetMap &copy; CARTO', subdomains: 'abcd', maxZoom: 19
+        }).addTo(mapInstance);
+        tiles.on('tileerror', () => {
+          tileErrors++;
+          if (tileErrors > 6 && !tileWarned) { tileWarned = true; showToast('⚠️ Mappa lenta o assente: controlla la connessione'); }
+        });
+
+        placeMarkersLayer = L.layerGroup().addTo(mapInstance);
+
+        const userIcon = L.divIcon({
+          className: 'user-pin-wrapper',
+          html: `<div class="relative flex items-center justify-center w-9 h-9"><span class="user-pulse-ring absolute w-9 h-9 rounded-full bg-blue-500/45"></span><span class="relative w-4 h-4 rounded-full bg-blue-600 border-2 border-white shadow-lg"></span></div>`,
+          iconSize: [36, 36], iconAnchor: [18, 18]
+        });
+        userPinMarker = L.marker([appState.lat, appState.lng], { icon: userIcon, draggable: true, zIndexOffset: 1000 }).addTo(mapInstance);
+        userPinMarker.bindPopup('<b>📍 Siete qui</b><br><span style="font-size:11px;color:#cbd5e1;">Trascina il pin o tieni premuto sulla mappa</span>');
+
+        userPinMarker.on('dragend', (e) => {
+          const pos = e.target.getLatLng();
+          setManualPosition(pos.lat, pos.lng, 'Pin spostato a mano', false);
+        });
+
+        // Pressione lunga (telefono) o tasto destro (PC): un tocco semplice chiude solo i popup
+        mapInstance.on('contextmenu', (e) => {
+          setManualPosition(e.latlng.lat, e.latlng.lng, 'Punto scelto sulla mappa', false);
+        });
+      } catch (err) {
+        console.warn('Mappa non disponibile:', err);
+        document.getElementById('map-offline-fallback').classList.remove('hidden');
+      }
+    }
+
+    function drawAccuracy(lat, lng, acc) {
+      if (!mapInstance) return;
+      try {
+        if (!accuracyCircle) {
+          accuracyCircle = L.circle([lat, lng], { radius: acc, color: '#3b82f6', weight: 1, fillColor: '#3b82f6', fillOpacity: 0.12, interactive: false }).addTo(mapInstance);
+        } else {
+          accuracyCircle.setLatLng([lat, lng]);
+          accuracyCircle.setRadius(acc);
+        }
+      } catch (e) {}
+    }
+
+    function popupHtml(place) {
+      return `
+        <div style="min-width:210px;max-width:250px;">
+          <div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:4px;">
+            <span style="font-size:10px;font-weight:700;text-transform:uppercase;color:#fbbf24;">${CAT_INFO[place.category].label}</span>
+            <span style="font-size:10px;font-weight:700;color:#6ee7b7;white-space:nowrap;">${place.distText} · ${walkText(place)}</span>
+          </div>
+          <div style="font-weight:800;font-size:13px;color:#fff;line-height:1.3;">${place.name}</div>
+          <div style="font-size:11px;color:#cbd5e1;margin-top:4px;line-height:1.4;">${place.note}</div>
+          <a href="${gmapsUrl(place)}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#2563eb;color:#fff;font-weight:700;font-size:12px;padding:9px 10px;border-radius:10px;margin-top:8px;text-decoration:none;">🧭 Naviga su Google Maps</a>
+        </div>`;
+    }
+
+    function renderMapMarkers() {
+      if (!mapInstance || !placeMarkersLayer) return;
+      try {
+        // Se un popup è aperto, lo riapro dopo l'aggiornamento (il GPS aggiorna spesso)
+        let openId = null;
+        placeMarkersLayer.eachLayer(l => { if (l.isPopupOpen && l.isPopupOpen()) openId = l._placeId; });
+        placeMarkersLayer.clearLayers();
+        getFilteredPlaces().forEach(place => {
+          const icon = L.divIcon({
+            className: 'place-pin',
+            html: `<div style="background-color:${CAT_INFO[place.category].color};" class="w-8 h-8 rounded-full border-2 border-amber-300 shadow-lg flex items-center justify-center text-sm text-white">${place.icon}</div>`,
+            iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -16]
+          });
+          const marker = L.marker([place.lat, place.lng], { icon }).bindPopup(popupHtml(place));
+          marker._placeId = place.id;
+          placeMarkersLayer.addLayer(marker);
+          if (place.id === openId) marker.openPopup();
+        });
+      } catch (err) { console.warn('Marker luoghi:', err); }
+    }
+
+    // =========================================================================
+    // 6. GPS LIVE (segue la posizione mentre camminate)
+    // =========================================================================
+    function beginWatch() {
+      clearTimeout(retryTimer);
+      if (watchId !== null) return;
+      try {
+        watchId = navigator.geolocation.watchPosition(onGpsOk, onGpsErr, {
+          enableHighAccuracy: true, // GPS vero, non la stima dalla rete
+          maximumAge: 5000,
+          timeout: 30000
+        });
+      } catch (e) { onGpsErr({ code: 2 }); }
+    }
+
+    function stopWatch() {
+      clearTimeout(retryTimer);
+      if (watchId !== null) { try { navigator.geolocation.clearWatch(watchId); } catch (e) {} watchId = null; }
+    }
+
+    function startLiveGPS() {
+      if (!('geolocation' in navigator)) {
+        setBadgeStatus('GPS non disponibile', 'red');
+        showToast('⚠️ Questo browser non dà la posizione: usa le tappe o tieni premuto sulla mappa');
+        return;
+      }
+      if (window.isSecureContext === false) {
+        setBadgeStatus('GPS bloccato dal browser', 'red');
+        showToast('⚠️ Il browser blocca il GPS per questa pagina: aprila con Chrome o da un indirizzo https');
+        return;
+      }
+      liveMode = true;
+      gotFirstFix = false;
+      lastFix = null;
+      updateGpsButton();
+      setBadgeStatus('Cerco GPS…', 'blue');
+      stopWatch();
+      beginWatch();
+    }
+
+    function stopLiveGPS() {
+      liveMode = false;
+      stopWatch();
+      updateGpsButton();
+    }
+
+    function onGpsOk(pos) {
+      if (!liveMode) return;
+      const lat = pos.coords.latitude, lng = pos.coords.longitude;
+      const acc = Math.max(1, Math.round(pos.coords.accuracy || 0));
+      drawAccuracy(lat, lng, acc);
+      // Ignora i piccoli tremolii (< 8 m) se la precisione non migliora
+      if (lastFix && getDistanceMeters(lastFix.lat, lastFix.lng, lat, lng) < 8 && acc >= lastFix.acc) {
+        setBadgeStatus(`GPS live ±${acc} m`, acc <= 50 ? 'green' : 'amber');
+        return;
+      }
+      lastFix = { lat, lng, acc };
+      const first = !gotFirstFix;
+      gotFirstFix = true;
+      appState.source = 'gps';
+      appState.accuracy = acc;
+      updatePosition(lat, lng, 'Siete qui (GPS)', `GPS live ±${acc} m`, acc <= 50 ? 'green' : 'amber', first);
+      if (first) showToast(acc <= 50 ? '📡 Posizione trovata!' : `📡 Posizione trovata (±${acc} m), la precisione migliora all’aperto`);
+    }
+
+    function onGpsErr(err) {
+      if (!liveMode) return;
+      if (err && err.code === 1) {
+        stopLiveGPS();
+        setBadgeStatus('Permesso GPS negato', 'red');
+        showToast('🔒 Consenti la posizione: lucchetto accanto all’indirizzo → Autorizzazioni → Posizione');
+        return;
+      }
+      // Segnale debole o tempo scaduto: NON mi arrendo, riprovo dopo 2 secondi
+      if (!gotFirstFix) setBadgeStatus('Segnale debole, riprovo…', 'amber');
+      stopWatch();
+      retryTimer = setTimeout(() => { if (liveMode) beginWatch(); }, 2000);
+    }
+
+    // Risparmio batteria: sospendo il GPS quando l'app non è in primo piano
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopWatch();
+      else if (liveMode) beginWatch();
+    });
+
+    // =========================================================================
+    // 7. BANNER E LISTA
+    // =========================================================================
+    function updateNearestBanner() {
+      const top = getFilteredPlaces()[0] || appState.computedPlaces[0];
+      if (!top) return;
+      const iconEl = document.getElementById('nearest-icon');
+      iconEl.style.backgroundColor = CAT_INFO[top.category].color;
+      iconEl.textContent = top.icon;
+      document.getElementById('nearest-dist').textContent = `${top.distText} · ${walkText(top)}`;
+      document.getElementById('nearest-title').textContent = top.name;
+      document.getElementById('nearest-sub').textContent = top.note;
+      document.getElementById('nearest-gmaps').href = gmapsUrl(top);
+    }
+
+    function renderList() {
+      const container = document.getElementById('places-cards-container');
+      const items = getFilteredPlaces();
+      document.getElementById('list-count-pill').textContent = `${items.length} di ${MASTER_LIST.length}`;
+      document.getElementById('list-origin-caption').textContent = `Da: ${appState.posLabel} · distanze in linea d'aria`;
+
+      if (items.length === 0) {
+        container.innerHTML = `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center text-sm text-slate-400">Nessun luogo con questo filtro o questa ricerca.</div>`;
+        return;
+      }
+
+      container.innerHTML = items.map((place, idx) => {
+        const info = CAT_INFO[place.category];
+        return `
+          <article class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 shadow-md flex flex-col gap-2.5" style="border-left: 5px solid ${info.color};">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-start gap-2.5 min-w-0">
+                <div style="background-color:${info.color};" class="w-9 h-9 rounded-xl text-white flex items-center justify-center text-base shrink-0 mt-0.5 shadow">${place.icon}</div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-[10px] font-extrabold bg-amber-400/15 text-amber-300 border border-amber-400/30 px-2 py-0.5 rounded-full">#${idx + 1}</span>
+                    <span class="text-[10px] font-bold text-slate-300 bg-slate-800 px-2 py-0.5 rounded-full">${info.label}</span>
+                  </div>
+                  <h3 class="font-extrabold text-sm text-white mt-1 leading-snug">${place.name}</h3>
+                  <p class="text-[11px] text-slate-400 mt-0.5">${place.address}</p>
+                </div>
+              </div>
+              <div class="text-right shrink-0 bg-slate-950 border border-amber-400/35 rounded-xl px-2.5 py-1.5">
+                <div class="font-extrabold text-xs text-amber-300 whitespace-nowrap">${place.distText}</div>
+                <div class="text-[10px] font-bold text-emerald-400 whitespace-nowrap">🚶 ${place.walkMin > 60 ? 'mezzi' : place.walkMin + ' min'}</div>
+              </div>
+            </div>
+            <p class="text-xs text-slate-300 bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 leading-relaxed">${place.note}</p>
+            <div class="flex items-center gap-2">
+              <button onclick="viewPlaceOnMap('${place.id}')" class="flex-1 py-2.5 px-3 rounded-xl bg-slate-800 text-amber-300 border border-slate-700 text-xs font-extrabold">🎯 Vedi su Mappa</button>
+              <a href="${gmapsUrl(place)}" target="_blank" rel="noopener noreferrer" class="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 text-white text-xs font-extrabold text-center shadow">🧭 Google Maps</a>
+            </div>
+          </article>`;
+      }).join('');
+    }
+
+    window.viewPlaceOnMap = function (placeId) {
+      const place = appState.computedPlaces.find(p => p.id === placeId);
+      if (!place) return;
+      switchTab('map');
+      setTimeout(() => {
+        try {
+          if (mapInstance) mapInstance.setView([place.lat, place.lng], 17, { animate: true });
+          if (placeMarkersLayer) placeMarkersLayer.eachLayer(l => { if (l._placeId === place.id) l.openPopup(); });
+        } catch (e) {}
+      }, 120);
+    };
+
+    // =========================================================================
+    // 8. CHAT GUIDA (risposte calcolate sul telefono, senza internet)
+    // =========================================================================
+    function addChatMessage(sender, htmlContent) {
+      const feed = document.getElementById('chat-feed');
+      const div = document.createElement('div');
+      if (sender === 'user') {
+        div.className = 'flex justify-end';
+        div.innerHTML = `<div class="bg-amber-400 text-slate-950 font-semibold rounded-2xl rounded-tr-sm px-3.5 py-2 text-sm max-w-[85%] shadow">${htmlContent}</div>`;
+      } else {
+        div.className = 'flex items-start gap-2.5';
+        div.innerHTML = `<div class="w-7 h-7 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5">✨</div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl rounded-tl-sm p-3 text-sm text-slate-200 max-w-[88%] shadow space-y-1.5 leading-relaxed">${htmlContent}</div>`;
+      }
+      feed.appendChild(div);
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function welcomeMessage() {
+      addChatMessage('bot', `
+        <p class="font-bold text-amber-300">Pronti a partire! 🇦🇹</p>
+        <p>Premete <strong>📡 Attiva GPS</strong> in alto: la posizione si aggiorna da sola mentre camminate.</p>
+        <p class="text-slate-400 text-xs">Senza GPS: scegliete una tappa dal menu o tenete premuto sulla mappa.</p>`);
+    }
+
+    function btnLink(url, text, color = '#2563eb') {
+      return `<a href="${url}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:${color};color:#fff;font-weight:700;font-size:12px;padding:8px 12px;border-radius:10px;margin-top:4px;text-decoration:none;">${text}</a>`;
+    }
+
+    function listHtml(places) {
+      return `<ul class="space-y-1.5 text-xs">${places.map((p, i) =>
+        `<li><strong>${i + 1}. ${p.name}</strong> — <span class="text-emerald-400 font-bold">${p.distText} (${walkText(p)})</span><br><span class="text-slate-400">${p.note}</span></li>`).join('')}</ul>`;
+    }
+
+    function hotelAnswer(all) {
+      const hotel = all.find(p => p.id === 'radisson-red');
+      const transitBtn = btnLink(gmapsUrl(hotel, 'transit'), '🚇 Percorso coi mezzi su Google Maps');
+      const walkBtn = btnLink(gmapsUrl(hotel, 'walking'), '🚶 Percorso a piedi', '#059669');
+      const golden = `<p class="text-xs text-amber-300 font-semibold">⚠️ A Schottenring seguite l’uscita <u>Obere Donaustraße / Leopoldstadt</u>: sbucate davanti all’hotel.</p>`;
+
+      if (hotel.meters <= 1300) {
+        const st = all.find(p => p.id.startsWith('metro-'));
+        return `
+          <p class="font-bold text-blue-300">🏨 L’hotel è vicino: ${hotel.distText}, ${walkText(hotel)}.</p>
+          <p class="text-xs">Conviene andare a piedi.</p>
+          ${st && st.id !== 'metro-schottenring' ? `<p class="text-xs text-slate-400">In alternativa da <strong>${st.name}</strong> (${st.distText}): ${ROUTE_TO_HOTEL[st.id]}</p>` : ''}
+          <div>${walkBtn}</div>`;
+      }
+
+      const st = all.find(p => p.id.startsWith('metro-'));
+      if (!st || st.meters > 1500) {
+        return `
+          <p class="font-bold text-blue-300">🏨 Hotel a ${hotel.distText}.</p>
+          <p class="text-xs">Siete lontani dalle fermate della vostra lista: usate Google Maps coi mezzi pubblici, che parte da dove siete.</p>
+          ${golden}<div>${transitBtn}</div>`;
+      }
+
+      return `
+        <p class="font-bold text-blue-300">🏨 Rientro al Radisson Red (${hotel.distText}):</p>
+        <p class="text-xs">1. Andate a piedi a <strong>${st.name}</strong> (${st.distText}, ${walkText(st)}).</p>
+        <p class="text-xs">2. ${ROUTE_TO_HOTEL[st.id]}</p>
+        ${golden}<div>${transitBtn}</div>`;
+    }
+
+    function generateInstantAnswer(input) {
+      const q = input.toLowerCase();
+      const all = appState.computedPlaces;
+      const has = (...words) => words.some(w => q.includes(w));
+
+      // L'ordine conta: prima le richieste specifiche, poi quelle generiche
+      if (q === 'hotel' || has('hotel', 'albergo', 'rientr', 'torn', 'radisson')) return hotelAnswer(all);
+
+      if (q === 'food' || has('mangi', 'ristorant', 'cena', 'pranzo', 'caff', 'fame', 'schnitzel', 'dolce', 'torta')) {
+        const foods = all.filter(p => p.category === 'food').slice(0, 4);
+        return `<p class="font-bold text-orange-300">🍽️ Ristoranti & caffè più vicini:</p>${listHtml(foods)}`;
+      }
+
+      if (q === 'metro' || has('metro', 'schottenring', 'tram', 'bigliett', 'u-bahn', 'ubahn')) {
+        const st = all.find(p => p.id.startsWith('metro-'));
+        return `
+          <p class="font-bold text-amber-300">🚇 Biglietti e metro</p>
+          <ul class="space-y-1 text-xs list-disc pl-4">
+            <li><strong>Biglietto giornaliero dell’app:</strong> vale su metro, tram (anche il <strong>Tram D</strong> per il Belvedere) e bus di Vienna.</li>
+            <li><strong>Fermata della lista più vicina:</strong> ${st.name}, ${st.distText} (${walkText(st)}).</li>
+            <li><strong>Fermata dell’hotel:</strong> Schottenring (U2 viola, U4 verde), uscita Obere Donaustraße.</li>
+          </ul>`;
+      }
+
+      // Ricerca di un luogo per nome (es. "Belvedere", "Sacher", "Prater")
+      const words = q.split(/\s+/).filter(w => w.length >= 4);
+      const match = all.find(p => words.some(w => p.name.toLowerCase().includes(w)));
+      if (match) {
+        return `
+          <p class="font-bold text-purple-300">${match.icon} ${match.name}</p>
+          <p class="text-xs">${match.distText} · ${walkText(match)}</p>
+          <p class="text-xs text-slate-300">${match.note}</p>
+          <div>${btnLink(gmapsUrl(match), '🧭 Portami lì')}</div>`;
+      }
+
+      if (q === 'around' || has('intorno', 'vicin', 'qui', 'cosa c')) {
+        const where = appState.source === 'gps' ? 'voi' : appState.posLabel;
+        return `<p class="font-bold text-amber-300">📍 I 4 luoghi più vicini a ${where}:</p>${listHtml(all.slice(0, 4))}`;
+      }
+
+      return `
+        <p class="font-bold text-amber-300">Non ho capito bene 🙂</p>
+        <p class="text-xs">Provate con: <strong>hotel</strong>, <strong>ristorante</strong>, <strong>metro</strong> o il nome di un luogo (es. Belvedere, Sacher).</p>
+        <p class="text-xs text-slate-400">Più vicini ora: ${all[0].name} (${all[0].distText}) e ${all[1].name} (${all[1].distText}).</p>`;
+    }
+
+    // =========================================================================
+    // 9. SCHEDE (TAB)
+    // =========================================================================
+    function switchTab(tabName) {
+      appState.activeTab = tabName;
+      const isDesktop = window.innerWidth >= 1024;
+      const leftPane = document.getElementById('left-pane');
+      const tabMap = document.getElementById('tab-map');
+      const tabList = document.getElementById('tab-list');
+      const tabChat = document.getElementById('tab-chat');
+
+      document.querySelectorAll('.bottom-tab').forEach(btn => {
+        const on = btn.dataset.tab === tabName;
+        btn.classList.toggle('text-amber-400', on);
+        btn.classList.toggle('bg-slate-800', on);
+        btn.classList.toggle('font-extrabold', on);
+        btn.classList.toggle('text-slate-400', !on);
+        btn.classList.toggle('font-semibold', !on);
+      });
+
+      const showMap = () => { tabMap.classList.remove('hidden'); setTimeout(() => { try { mapInstance && mapInstance.invalidateSize(); } catch (e) {} }, 80); };
+      const showList = (on) => { tabList.classList.toggle('hidden', !on); tabList.classList.toggle('flex', on); };
+
+      if (isDesktop) {
+        leftPane.classList.remove('hidden');
+        tabChat.classList.remove('hidden');
+        if (tabName === 'list') { tabMap.classList.add('hidden'); showList(true); }
+        else { showList(false); showMap(); }
+        return;
+      }
+
+      if (tabName === 'map') {
+        leftPane.classList.remove('hidden'); showList(false); showMap();
+        tabChat.classList.add('hidden'); tabChat.classList.remove('flex');
+      } else if (tabName === 'list') {
+        leftPane.classList.remove('hidden'); tabMap.classList.add('hidden'); showList(true);
+        tabChat.classList.add('hidden'); tabChat.classList.remove('flex');
+      } else {
+        leftPane.classList.add('hidden');
+        tabChat.classList.remove('hidden'); tabChat.classList.add('flex');
+      }
+    }
+    window.switchTab = switchTab;
+
+    // =========================================================================
+    // 10. AVVIO
+    // =========================================================================
+    document.getElementById('badge-count').textContent = `⭐ ${MASTER_LIST.length} luoghi`;
+
+    const saved = loadPosition();
+    const start = saved || PRESETS.belvedere;
+    appState.lat = start.lat; appState.lng = start.lng;
+
+    initMap();
+    updatePosition(start.lat, start.lng, saved ? `${saved.label} (ultima posizione)` : start.label, 'GPS spento', 'amber', false);
+    welcomeMessage();
+
+    // Il GPS parte da solo: il telefono chiederà il permesso la prima volta
+    startLiveGPS();
+
+    document.querySelectorAll('.bottom-tab').forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+
+    document.getElementById('preset-select').addEventListener('change', (e) => {
+      const preset = PRESETS[e.target.value];
+      if (preset) setManualPosition(preset.lat, preset.lng, preset.label, true);
+      e.target.value = ''; // così si può riscegliere la stessa tappa
+    });
+
+    document.getElementById('btn-gps').addEventListener('click', () => {
+      if (liveMode) {
+        stopLiveGPS();
+        setBadgeStatus('GPS in pausa', 'amber');
+        showToast('⏸️ GPS in pausa');
+      } else {
+        startLiveGPS();
+      }
+    });
+
+    document.getElementById('btn-recenter').addEventListener('click', () => {
+      try {
+        if (mapInstance) mapInstance.setView([appState.lat, appState.lng], 17, { animate: true });
+        if (userPinMarker) userPinMarker.openPopup();
+      } catch (e) {}
+    });
+
+    document.querySelectorAll('.cat-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        appState.activeCat = chip.dataset.cat;
+        document.querySelectorAll('.cat-chip').forEach(c => {
+          const on = c === chip;
+          c.classList.toggle('bg-slate-800', on);
+          c.classList.toggle('border-amber-400/50', on);
+          c.classList.toggle('font-bold', on);
+          c.classList.toggle('bg-slate-900', !on);
+          c.classList.toggle('font-semibold', !on);
+        });
+        renderAll();
+      });
+    });
+
+    document.getElementById('list-search').addEventListener('input', (e) => {
+      appState.searchQuery = e.target.value;
+      renderAll();
+    });
+
+    document.querySelectorAll('.chat-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        addChatMessage('user', chip.textContent.trim());
+        addChatMessage('bot', generateInstantAnswer(chip.dataset.q));
+      });
+    });
+
+    document.getElementById('chat-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('chat-input');
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      addChatMessage('user', text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+      addChatMessage('bot', generateInstantAnswer(text));
+    });
+
+    document.getElementById('btn-reset-chat').addEventListener('click', () => {
+      document.getElementById('chat-feed').innerHTML = '';
+      welcomeMessage();
+    });
+
+    // Rifaccio il layout solo se si passa da telefono a PC (non quando si apre la tastiera)
+    window.addEventListener('resize', () => {
+      const isDesktop = window.innerWidth >= 1024;
+      if (isDesktop !== lastIsDesktop) { lastIsDesktop = isDesktop; switchTab(appState.activeTab); }
+    });
+  }
+  </script>
+</body>
+</html>
